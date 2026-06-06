@@ -1,0 +1,112 @@
+"""Seed default workflows for local development."""
+
+import asyncio
+from decimal import Decimal
+
+from sqlalchemy import select
+
+from app.core.db import AsyncSessionLocal, Base, engine
+from app.models.approval import ApprovalWorkflow, ApprovalWorkflowRule, ApprovalWorkflowStage
+
+
+async def seed() -> None:
+    async with engine.begin() as conn:
+        await conn.run_sync(Base.metadata.create_all)
+
+    async with AsyncSessionLocal() as db:
+        existing = await db.execute(
+            select(ApprovalWorkflow).where(ApprovalWorkflow.entity_type == "cost_estimate")
+        )
+        if existing.scalar_one_or_none():
+            print("Seed data already exists, skipping.")
+            return
+
+        # Standard workflow: Manager -> Finance
+        standard = ApprovalWorkflow(
+            name="Standard Cost Estimate Approval",
+            entity_type="cost_estimate",
+            description="Two-stage approval for standard cost estimates",
+            priority=10,
+        )
+        db.add(standard)
+        await db.flush()
+
+        db.add_all(
+            [
+                ApprovalWorkflowStage(
+                    workflow_id=standard.id,
+                    stage_order=1,
+                    name="Department Manager",
+                    approver_role="manager",
+                    timeout_hours=48,
+                ),
+                ApprovalWorkflowStage(
+                    workflow_id=standard.id,
+                    stage_order=2,
+                    name="Finance Review",
+                    approver_role="finance",
+                    timeout_hours=48,
+                ),
+            ]
+        )
+
+        db.add(
+            ApprovalWorkflowRule(
+                workflow_id=standard.id,
+                entity_type="cost_estimate",
+                max_amount=Decimal("50000"),
+                priority=10,
+            )
+        )
+
+        # High-value workflow: Manager -> Finance -> Director
+        high_value = ApprovalWorkflow(
+            name="High Value Cost Estimate Approval",
+            entity_type="cost_estimate",
+            description="Three-stage approval for estimates over $50,000",
+            priority=20,
+        )
+        db.add(high_value)
+        await db.flush()
+
+        db.add_all(
+            [
+                ApprovalWorkflowStage(
+                    workflow_id=high_value.id,
+                    stage_order=1,
+                    name="Department Manager",
+                    approver_role="manager",
+                    timeout_hours=48,
+                ),
+                ApprovalWorkflowStage(
+                    workflow_id=high_value.id,
+                    stage_order=2,
+                    name="Finance Review",
+                    approver_role="finance",
+                    timeout_hours=48,
+                ),
+                ApprovalWorkflowStage(
+                    workflow_id=high_value.id,
+                    stage_order=3,
+                    name="Director Approval",
+                    approver_role="director",
+                    timeout_hours=72,
+                ),
+            ]
+        )
+
+        db.add(
+            ApprovalWorkflowRule(
+                workflow_id=high_value.id,
+                entity_type="cost_estimate",
+                min_amount=Decimal("50000.01"),
+                priority=20,
+            )
+        )
+
+        await db.commit()
+        print("Seed data created successfully.")
+
+
+if __name__ == "__main__":
+    asyncio.run(seed())
