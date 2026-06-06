@@ -9,7 +9,7 @@ import {
   useRejectStage,
 } from "../hooks/useApproval";
 import { useQuery } from "@tanstack/react-query";
-import { getEstimate } from "../services/api";
+import { getEstimate, getPurchaseRequest } from "../services/api";
 
 export function ApprovalDetail() {
   const { instanceId } = useParams();
@@ -24,6 +24,12 @@ export function ApprovalDetail() {
     queryKey: ["estimate", instance?.entity_id],
     queryFn: () => getEstimate(instance!.entity_id),
     enabled: !!instance && instance.entity_type === "cost_estimate",
+  });
+
+  const { data: purchaseRequest } = useQuery({
+    queryKey: ["purchase-request", instance?.entity_id],
+    queryFn: () => getPurchaseRequest(instance!.entity_id),
+    enabled: !!instance && instance.entity_type === "purchase_request",
   });
 
   const { data: history = [] } = useApprovalHistory(
@@ -60,6 +66,26 @@ export function ApprovalDetail() {
           </div>
           <Link
             to={`/estimates/${estimate.id}`}
+            className="mt-2 inline-block text-sm text-brand-600 hover:underline"
+          >
+            View full document →
+          </Link>
+        </div>
+      )}
+
+      {purchaseRequest && (
+        <div className="rounded-lg border border-gray-200 bg-white p-4">
+          <h2 className="font-semibold text-gray-900">{purchaseRequest.title}</h2>
+          <p className="text-sm text-gray-600">{purchaseRequest.justification}</p>
+          <div className="mt-2 flex flex-wrap gap-4 text-sm">
+            <span>Total: <strong>${purchaseRequest.total_amount}</strong></span>
+            <span>Vendor: {purchaseRequest.vendor_name}</span>
+            <span>Dept: {purchaseRequest.department_id}</span>
+            <span>Category: {purchaseRequest.purchase_category}</span>
+            <span className="capitalize">Urgency: {purchaseRequest.urgency}</span>
+          </div>
+          <Link
+            to={`/purchase-requests/${purchaseRequest.id}`}
             className="mt-2 inline-block text-sm text-brand-600 hover:underline"
           >
             View full document →

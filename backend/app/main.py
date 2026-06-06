@@ -4,7 +4,7 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
 from app.core.config import get_settings
-from app.routers import admin, approvals, estimates, notifications
+from app.routers import admin, approvals, estimates, notifications, purchase_requests
 from app.utils.scheduler import start_scheduler, stop_scheduler
 
 
@@ -34,6 +34,7 @@ def create_app() -> FastAPI:
     )
 
     app.include_router(estimates.router)
+    app.include_router(purchase_requests.router)
     app.include_router(approvals.router)
     app.include_router(admin.router)
     app.include_router(notifications.router)

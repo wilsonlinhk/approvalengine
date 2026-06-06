@@ -5,6 +5,7 @@ import { useAuthStore } from "../stores/authStore";
 const nav = [
   { to: "/", label: "Dashboard" },
   { to: "/estimates/new", label: "New Estimate" },
+  { to: "/purchase-requests/new", label: "New PR" },
   { to: "/approvals", label: "Pending Approvals" },
   { to: "/admin", label: "Admin" },
 ];
@@ -44,10 +45,11 @@ export function Layout() {
                 value={userId}
                 onChange={(e) => {
                   const presets: Record<string, string[]> = {
-                    "demo-user": ["employee", "admin", "manager", "finance", "director"],
+                    "demo-user": ["employee", "admin", "manager", "finance", "director", "procurement"],
                     "initiator-1": ["employee"],
                     "manager-1": ["manager"],
                     "finance-1": ["finance"],
+                    "procurement-1": ["procurement"],
                   };
                   const id = e.target.value;
                   setUser(id, presets[id] || ["employee"]);
@@ -58,6 +60,7 @@ export function Layout() {
                 <option value="initiator-1">initiator-1</option>
                 <option value="manager-1">manager-1</option>
                 <option value="finance-1">finance-1</option>
+                <option value="procurement-1">procurement-1</option>
               </select>
               <span className="text-xs text-gray-500">{roles.join(", ")}</span>
             </div>

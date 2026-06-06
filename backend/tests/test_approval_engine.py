@@ -122,3 +122,83 @@ async def test_approve_flow(client: AsyncClient):
 
     estimate_resp = await client.get(f"/api/cost-estimates/{estimate_id}", headers=headers_init)
     assert estimate_resp.json()["status"] == "approved"
+
+
+@pytest.fixture
+async def pr_client():
+    engine = create_async_engine(TEST_DB_URL, echo=False)
+    async with engine.begin() as conn:
+        await conn.run_sync(Base.metadata.create_all)
+
+    session_factory = async_sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
+
+    async def override_get_db():
+        async with session_factory() as session:
+            try:
+                yield session
+                await session.commit()
+            except Exception:
+                await session.rollback()
+                raise
+
+    app.dependency_overrides[get_db] = override_get_db
+
+    async with AsyncSession(engine) as db:
+        from app.models.approval import ApprovalWorkflow, ApprovalWorkflowRule, ApprovalWorkflowStage
+
+        workflow = ApprovalWorkflow(name="PR Test", entity_type="purchase_request", priority=1)
+        db.add(workflow)
+        await db.flush()
+        db.add(
+            ApprovalWorkflowStage(
+                workflow_id=workflow.id,
+                stage_order=1,
+                name="Procurement",
+                approver_user_id="procurement-1",
+            )
+        )
+        db.add(ApprovalWorkflowRule(workflow_id=workflow.id, entity_type="purchase_request", priority=1))
+        await db.commit()
+
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as ac:
+        yield ac
+
+    app.dependency_overrides.clear()
+    await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_purchase_request_flow(pr_client: AsyncClient):
+    headers_init = {"Authorization": "Bearer initiator-1"}
+    headers_proc = {"Authorization": "Bearer procurement-1:procurement"}
+
+    create_resp = await pr_client.post(
+        "/api/purchase-requests",
+        json={
+            "title": "Office Supplies",
+            "justification": "Monthly restock",
+            "vendor_name": "Staples",
+            "purchase_category": "supplies",
+            "department_id": "OPS",
+            "line_items": [{"description": "Paper", "quantity": "5", "unit_price": "20"}],
+        },
+        headers=headers_init,
+    )
+    assert create_resp.status_code == 201
+    pr = create_resp.json()
+    assert pr["total_amount"] == "100.00"
+
+    submit_resp = await pr_client.post(
+        f"/api/documents/purchase_request/{pr['id']}/submit",
+        headers=headers_init,
+    )
+    assert submit_resp.status_code == 201
+
+    approve_resp = await pr_client.post(
+        f"/api/approvals/{submit_resp.json()['id']}/stages/1/approve",
+        json={"comment": "Approved"},
+        headers=headers_proc,
+    )
+    assert approve_resp.status_code == 200
+    assert approve_resp.json()["status"] == "approved"

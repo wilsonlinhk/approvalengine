@@ -1,27 +1,54 @@
 import { useQuery } from "@tanstack/react-query";
 import { Link } from "react-router-dom";
-import { listEstimates } from "../services/api";
+import { listEstimates, listPurchaseRequests } from "../services/api";
 import { usePendingApprovals } from "../hooks/useApproval";
 import { StatusBadge } from "../components/StatusBadge";
 
 export function Dashboard() {
-  const { data: drafts } = useQuery({
+  const { data: estimateDrafts } = useQuery({
     queryKey: ["estimates", "mine", "draft"],
     queryFn: () => listEstimates({ mine: true, status: "draft" }),
   });
 
-  const { data: submissions } = useQuery({
-    queryKey: ["estimates", "mine", "submissions"],
+  const { data: prDrafts } = useQuery({
+    queryKey: ["purchase-requests", "mine", "draft"],
+    queryFn: () => listPurchaseRequests({ mine: true, status: "draft" }),
+  });
+
+  const { data: estimates } = useQuery({
+    queryKey: ["estimates", "mine"],
     queryFn: () => listEstimates({ mine: true }),
   });
 
+  const { data: purchaseRequests } = useQuery({
+    queryKey: ["purchase-requests", "mine"],
+    queryFn: () => listPurchaseRequests({ mine: true }),
+  });
+
   const { data: pending = [] } = usePendingApprovals();
+
+  const mySubmissions = [
+    ...(estimates?.items || []).map((e) => ({
+      id: e.id,
+      title: e.title,
+      status: e.status,
+      type: "estimate" as const,
+      amount: e.total_amount,
+    })),
+    ...(purchaseRequests?.items || []).map((p) => ({
+      id: p.id,
+      title: p.title,
+      status: p.status,
+      type: "purchase_request" as const,
+      amount: p.total_amount,
+    })),
+  ].sort((a, b) => b.id - a.id);
 
   return (
     <div className="space-y-8">
       <div>
         <h1 className="text-2xl font-bold text-gray-900">Dashboard</h1>
-        <p className="text-gray-600">Internal Approval Engine — Cost Estimates</p>
+        <p className="text-gray-600">Internal Approval Engine</p>
       </div>
 
       <div className="grid gap-6 md:grid-cols-3">
@@ -29,20 +56,30 @@ export function Dashboard() {
           <h2 className="mb-3 text-sm font-semibold uppercase tracking-wide text-gray-500">
             My Drafts
           </h2>
-          {drafts?.items.length ? (
-            <ul className="space-y-2">
-              {drafts.items.map((e) => (
-                <li key={e.id}>
-                  <Link to={`/estimates/${e.id}`} className="text-sm text-brand-600 hover:underline">
-                    {e.title}
-                  </Link>
-                  <span className="ml-2 text-xs text-gray-500">${e.total_amount}</span>
-                </li>
-              ))}
-            </ul>
-          ) : (
-            <p className="text-sm text-gray-500">No drafts</p>
-          )}
+          <ul className="space-y-2">
+            {estimateDrafts?.items.map((e) => (
+              <li key={`est-${e.id}`}>
+                <Link to={`/estimates/${e.id}`} className="text-sm text-brand-600 hover:underline">
+                  [Estimate] {e.title}
+                </Link>
+                <span className="ml-2 text-xs text-gray-500">${e.total_amount}</span>
+              </li>
+            ))}
+            {prDrafts?.items.map((p) => (
+              <li key={`pr-${p.id}`}>
+                <Link
+                  to={`/purchase-requests/${p.id}`}
+                  className="text-sm text-brand-600 hover:underline"
+                >
+                  [PR] {p.title}
+                </Link>
+                <span className="ml-2 text-xs text-gray-500">${p.total_amount}</span>
+              </li>
+            ))}
+            {!estimateDrafts?.items.length && !prDrafts?.items.length && (
+              <p className="text-sm text-gray-500">No drafts</p>
+            )}
+          </ul>
         </div>
 
         <div className="rounded-lg border border-gray-200 bg-white p-4">
@@ -72,14 +109,21 @@ export function Dashboard() {
           <h2 className="mb-3 text-sm font-semibold uppercase tracking-wide text-gray-500">
             My Submissions
           </h2>
-          {submissions?.items.length ? (
+          {mySubmissions.length ? (
             <ul className="space-y-2">
-              {submissions.items.slice(0, 5).map((e) => (
-                <li key={e.id} className="flex items-center justify-between">
-                  <Link to={`/estimates/${e.id}`} className="text-sm text-brand-600 hover:underline">
-                    {e.title}
+              {mySubmissions.slice(0, 6).map((item) => (
+                <li key={`${item.type}-${item.id}`} className="flex items-center justify-between">
+                  <Link
+                    to={
+                      item.type === "estimate"
+                        ? `/estimates/${item.id}`
+                        : `/purchase-requests/${item.id}`
+                    }
+                    className="text-sm text-brand-600 hover:underline"
+                  >
+                    {item.title}
                   </Link>
-                  <StatusBadge status={e.status} />
+                  <StatusBadge status={item.status} />
                 </li>
               ))}
             </ul>

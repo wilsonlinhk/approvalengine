@@ -3,6 +3,8 @@ import type {
   ApprovalInstance,
   CostEstimate,
   CostEstimateListItem,
+  PurchaseRequest,
+  PurchaseRequestListItem,
   Notification,
   PaginatedResponse,
   PendingApproval,
@@ -41,6 +43,31 @@ export async function updateEstimate(id: number, data: unknown) {
 
 export async function deleteEstimate(id: number) {
   await api.delete(`/api/cost-estimates/${id}`);
+}
+
+// Purchase Requests
+export async function createPurchaseRequest(data: unknown) {
+  const res = await api.post<PurchaseRequest>("/api/purchase-requests", data);
+  return res.data;
+}
+
+export async function listPurchaseRequests(params?: { mine?: boolean; status?: string }) {
+  const res = await api.get<PaginatedResponse<PurchaseRequestListItem>>("/api/purchase-requests", { params });
+  return res.data;
+}
+
+export async function getPurchaseRequest(id: number) {
+  const res = await api.get<PurchaseRequest>(`/api/purchase-requests/${id}`);
+  return res.data;
+}
+
+export async function updatePurchaseRequest(id: number, data: unknown) {
+  const res = await api.put<PurchaseRequest>(`/api/purchase-requests/${id}`, data);
+  return res.data;
+}
+
+export async function deletePurchaseRequest(id: number) {
+  await api.delete(`/api/purchase-requests/${id}`);
 }
 
 // Approvals

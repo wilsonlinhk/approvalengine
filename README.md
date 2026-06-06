@@ -1,6 +1,6 @@
 # Internal Approval Engine (IAE)
 
-A reusable, multi-type approval workflow engine. MVP supports **Cost Estimates** with a generic framework for adding Purchase Requests, Leave Applications, Invoices, and more.
+A reusable, multi-type approval workflow engine. MVP supports **Cost Estimates** and **Purchase Requests**, with a generic framework for adding Leave Applications, Invoices, and more.
 
 ## Architecture
 
@@ -49,6 +49,7 @@ UI: http://localhost:5173
 | Method | Endpoint | Description |
 |--------|----------|-------------|
 | POST | `/api/cost-estimates` | Create draft estimate |
+| POST | `/api/purchase-requests` | Create draft purchase request |
 | POST | `/api/documents/{entity_type}/{id}/submit` | Submit for approval |
 | GET | `/api/my-pending-approvals` | Approver inbox |
 | POST | `/api/approvals/{id}/stages/{order}/approve` | Approve stage |
@@ -79,8 +80,14 @@ On submit, the engine evaluates rules by:
 
 Seeded workflows:
 
+**Cost Estimates**
 - **Standard** (≤ $50,000): Manager → Finance
 - **High Value** (> $50,000): Manager → Finance → Director
+
+**Purchase Requests**
+- **Standard** (≤ $10,000): Manager → Procurement
+- **High Value** (> $10,000): Manager → Procurement → Finance
+- **Urgent**: Procurement (fast-track)
 
 ## Azure SQL (Production)
 

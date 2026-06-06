@@ -110,6 +110,41 @@ export interface WorkflowStage {
   timeout_hours?: number;
 }
 
+export interface PurchaseRequest {
+  id: number;
+  title: string;
+  description?: string;
+  justification: string;
+  vendor_name: string;
+  purchase_category: string;
+  urgency: string;
+  needed_by_date?: string;
+  total_amount: string;
+  department_id: string;
+  status: string;
+  version: number;
+  initiator_id: string;
+  rejection_comment?: string;
+  created_at: string;
+  updated_at: string;
+  submitted_at?: string;
+  line_items: LineItem[];
+}
+
+export interface PurchaseRequestListItem {
+  id: number;
+  title: string;
+  vendor_name: string;
+  total_amount: string;
+  department_id: string;
+  purchase_category: string;
+  urgency: string;
+  status: string;
+  version: number;
+  created_at: string;
+  updated_at: string;
+}
+
 export interface WorkflowRule {
   id: number;
   entity_type: string;

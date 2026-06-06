@@ -4,6 +4,7 @@ import { AdminWorkflows } from "./pages/AdminWorkflows";
 import { ApprovalDetail } from "./pages/ApprovalDetail";
 import { Dashboard } from "./pages/Dashboard";
 import { EstimateForm } from "./pages/EstimateForm";
+import { PurchaseRequestForm } from "./pages/PurchaseRequestForm";
 import { PendingApprovals } from "./pages/PendingApprovals";
 
 export function App() {
@@ -14,6 +15,8 @@ export function App() {
           <Route index element={<Dashboard />} />
           <Route path="estimates/new" element={<EstimateForm />} />
           <Route path="estimates/:id" element={<EstimateForm />} />
+          <Route path="purchase-requests/new" element={<PurchaseRequestForm />} />
+          <Route path="purchase-requests/:id" element={<PurchaseRequestForm />} />
           <Route path="approvals" element={<PendingApprovals />} />
           <Route path="approvals/:instanceId" element={<ApprovalDetail />} />
           <Route path="admin" element={<AdminWorkflows />} />

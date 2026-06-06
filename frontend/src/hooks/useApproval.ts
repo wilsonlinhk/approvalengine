@@ -39,6 +39,7 @@ export function useSubmitDocument() {
       submitDocument(entityType, entityId),
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ["estimates"] });
+      qc.invalidateQueries({ queryKey: ["purchase-requests"] });
       qc.invalidateQueries({ queryKey: ["pending-approvals"] });
       qc.invalidateQueries({ queryKey: ["notifications"] });
     },
@@ -62,6 +63,7 @@ export function useApproveStage() {
       qc.invalidateQueries({ queryKey: ["approval-instance"] });
       qc.invalidateQueries({ queryKey: ["approval-history"] });
       qc.invalidateQueries({ queryKey: ["estimates"] });
+      qc.invalidateQueries({ queryKey: ["purchase-requests"] });
       qc.invalidateQueries({ queryKey: ["notifications"] });
     },
   });
@@ -84,6 +86,7 @@ export function useRejectStage() {
       qc.invalidateQueries({ queryKey: ["approval-instance"] });
       qc.invalidateQueries({ queryKey: ["approval-history"] });
       qc.invalidateQueries({ queryKey: ["estimates"] });
+      qc.invalidateQueries({ queryKey: ["purchase-requests"] });
       qc.invalidateQueries({ queryKey: ["notifications"] });
     },
   });

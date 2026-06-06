@@ -18,12 +18,19 @@ from app.models.approval import (
     ApprovalWorkflowSnapshot,
     ApprovalWorkflowStage,
 )
-from app.models.cost_estimate import CostEstimate, CostEstimateStatus
+from app.models.cost_estimate import CostEstimate
+from app.models.document_status import DocumentStatus
+from app.models.purchase_request import PurchaseRequest
 from app.utils.notifications import notify_user
 
 ENTITY_HANDLERS = {
     "cost_estimate": CostEstimate,
+    "purchase_request": PurchaseRequest,
 }
+
+
+def _entity_category(entity: Any) -> Optional[str]:
+    return getattr(entity, "cost_type", None) or getattr(entity, "purchase_category", None)
 
 
 class ApprovalEngineError(Exception):
@@ -64,6 +71,7 @@ class ApprovalEngineService:
         total_amount: Decimal,
         department_id: str,
         cost_type: Optional[str] = None,
+        urgency: Optional[str] = None,
     ) -> ApprovalWorkflow:
         stmt = (
             select(ApprovalWorkflowRule)
@@ -90,9 +98,11 @@ class ApprovalEngineService:
                 continue
             if rule.department_id:
                 score += 10
-            if rule.cost_type and cost_type and rule.cost_type != cost_type:
-                continue
             if rule.cost_type:
+                category_match = cost_type and rule.cost_type == cost_type
+                urgency_match = urgency and rule.cost_type == urgency
+                if not category_match and not urgency_match:
+                    continue
                 score += 10
             if rule.min_amount is not None and total_amount < rule.min_amount:
                 continue
@@ -133,26 +143,45 @@ class ApprovalEngineService:
         return "admin"
 
     async def _build_snapshot(self, entity_type: str, entity: Any) -> dict[str, Any]:
+        base = {
+            "id": entity.id,
+            "title": entity.title,
+            "description": getattr(entity, "description", None),
+            "total_amount": str(entity.total_amount),
+            "department_id": entity.department_id,
+            "version": entity.version,
+        }
         if entity_type == "cost_estimate":
-            return {
-                "id": entity.id,
-                "title": entity.title,
-                "description": entity.description,
-                "total_amount": str(entity.total_amount),
-                "department_id": entity.department_id,
-                "cost_type": entity.cost_type,
-                "version": entity.version,
-                "line_items": [
-                    {
-                        "description": li.description,
-                        "quantity": str(li.quantity),
-                        "unit_price": str(li.unit_price),
-                        "amount": str(li.amount),
-                    }
-                    for li in entity.line_items
-                ],
-            }
-        return {"id": entity.id}
+            base["cost_type"] = entity.cost_type
+            base["line_items"] = [
+                {
+                    "description": li.description,
+                    "quantity": str(li.quantity),
+                    "unit_price": str(li.unit_price),
+                    "amount": str(li.amount),
+                }
+                for li in entity.line_items
+            ]
+        elif entity_type == "purchase_request":
+            base.update(
+                {
+                    "justification": entity.justification,
+                    "vendor_name": entity.vendor_name,
+                    "purchase_category": entity.purchase_category,
+                    "urgency": entity.urgency,
+                    "needed_by_date": entity.needed_by_date.isoformat() if entity.needed_by_date else None,
+                    "line_items": [
+                        {
+                            "description": li.description,
+                            "quantity": str(li.quantity),
+                            "unit_price": str(li.unit_price),
+                            "amount": str(li.amount),
+                        }
+                        for li in entity.line_items
+                    ],
+                }
+            )
+        return base
 
     async def submit_for_approval(
         self,
@@ -168,6 +197,8 @@ class ApprovalEngineService:
         stmt = select(model).where(model.id == entity_id)
         if entity_type == "cost_estimate":
             stmt = stmt.options(selectinload(CostEstimate.line_items))
+        elif entity_type == "purchase_request":
+            stmt = stmt.options(selectinload(PurchaseRequest.line_items))
         result = await self.db.execute(stmt)
         entity = result.scalar_one_or_none()
         if not entity:
@@ -176,13 +207,13 @@ class ApprovalEngineService:
         if entity.initiator_id != submitted_by:
             raise ApprovalEngineError("Only the initiator can submit", code="forbidden")
 
-        if entity.status not in (CostEstimateStatus.DRAFT.value, CostEstimateStatus.REJECTED.value):
+        if entity.status not in (DocumentStatus.DRAFT.value, DocumentStatus.REJECTED.value):
             raise ApprovalEngineError(
                 f"Cannot submit document in status '{entity.status}'",
                 code="invalid_status",
             )
 
-        if entity.status == CostEstimateStatus.REJECTED.value:
+        if entity.status == DocumentStatus.REJECTED.value:
             entity.version += 1
             entity.rejection_comment = None
 
@@ -190,7 +221,8 @@ class ApprovalEngineService:
             entity_type=entity_type,
             total_amount=entity.total_amount,
             department_id=entity.department_id,
-            cost_type=getattr(entity, "cost_type", None),
+            cost_type=_entity_category(entity),
+            urgency=getattr(entity, "urgency", None),
         )
 
         stages = sorted(workflow.stages, key=lambda s: s.stage_order)
@@ -231,7 +263,7 @@ class ApprovalEngineService:
                 )
             )
 
-        entity.status = CostEstimateStatus.SUBMITTED.value
+        entity.status = DocumentStatus.SUBMITTED.value
         entity.submitted_at = datetime.now(timezone.utc)
 
         await self._log_audit(
@@ -330,7 +362,7 @@ class ApprovalEngineService:
             if next_record:
                 next_record.status = ApprovalRecordStatus.PENDING.value
                 instance.current_stage_order = next_record.stage_order
-                entity.status = CostEstimateStatus.IN_REVIEW.value
+                entity.status = DocumentStatus.IN_REVIEW.value
 
                 await notify_user(
                     self.db,
@@ -344,7 +376,7 @@ class ApprovalEngineService:
             else:
                 instance.status = ApprovalInstanceStatus.APPROVED.value
                 instance.completed_at = now
-                entity.status = CostEstimateStatus.APPROVED.value
+                entity.status = DocumentStatus.APPROVED.value
 
                 await notify_user(
                     self.db,
@@ -373,7 +405,7 @@ class ApprovalEngineService:
 
             instance.status = ApprovalInstanceStatus.REJECTED.value
             instance.completed_at = now
-            entity.status = CostEstimateStatus.REJECTED.value
+            entity.status = DocumentStatus.REJECTED.value
             entity.rejection_comment = comment
 
             await notify_user(
