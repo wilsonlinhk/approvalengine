@@ -109,3 +109,21 @@ class WorkflowResponse(ORMBase):
     priority: int
     stages: list[WorkflowStageResponse] = []
     rules: list[WorkflowRuleResponse] = []
+
+
+class RoleMemberCreate(BaseModel):
+    role: str = Field(..., min_length=1, max_length=100)
+    user_id: str = Field(..., min_length=1, max_length=255)
+    email: str = Field(..., min_length=3, max_length=255)
+    priority: int = Field(..., ge=1)
+    department_id: Optional[str] = Field(None, max_length=100)
+
+
+class RoleMemberResponse(ORMBase):
+    id: int
+    role: str
+    user_id: str
+    email: str
+    priority: int
+    department_id: Optional[str]
+    is_active: bool

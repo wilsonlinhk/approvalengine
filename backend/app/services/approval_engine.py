@@ -21,7 +21,7 @@ from app.models.approval import (
 from app.models.cost_estimate import CostEstimate
 from app.models.document_status import DocumentStatus
 from app.models.purchase_request import PurchaseRequest
-from app.utils.notifications import notify_user
+from app.services.role_assignee import notify_assignee, parse_assignee_chain, resolve_assignee_chain
 
 ENTITY_HANDLERS = {
     "cost_estimate": CostEstimate,
@@ -135,12 +135,58 @@ class ApprovalEngineService:
 
         return best.workflow
 
-    def _resolve_approver(self, stage: ApprovalWorkflowStage, initiator_id: str) -> str:
-        if stage.approver_user_id:
-            return stage.approver_user_id
-        if stage.approver_role:
-            return f"role:{stage.approver_role}"
-        return "admin"
+    async def _build_record_for_stage(
+        self,
+        *,
+        instance_id: int,
+        stage: ApprovalWorkflowStage,
+        department_id: str,
+        is_active_stage: bool,
+    ) -> ApprovalRecord:
+        chain = await resolve_assignee_chain(self.db, stage, department_id)
+        first = chain[0]
+        now = datetime.now(timezone.utc) if is_active_stage else None
+
+        return ApprovalRecord(
+            instance_id=instance_id,
+            stage_order=stage.stage_order,
+            stage_name=stage.name,
+            assigned_approver_id=first["user_id"],
+            assignee_chain_json=json.dumps(chain),
+            current_assignee_index=0,
+            current_notified_at=now,
+            stage_timeout_hours=stage.timeout_hours,
+            status=ApprovalRecordStatus.PENDING.value
+            if is_active_stage
+            else ApprovalRecordStatus.SKIPPED.value,
+        )
+
+    async def _notify_stage_assignee(
+        self,
+        *,
+        record: ApprovalRecord,
+        entity_type: str,
+        entity_id: int,
+        instance_id: int,
+        message: Optional[str] = None,
+    ) -> None:
+        chain = parse_assignee_chain(record.assignee_chain_json)
+        if not chain:
+            return
+        idx = record.current_assignee_index
+        if idx < 0 or idx >= len(chain):
+            idx = 0
+        assignee = chain[idx]
+        await notify_assignee(
+            self.db,
+            assignee=assignee,
+            title="Approval required",
+            message=message
+            or f"A {entity_type.replace('_', ' ')} requires your approval (stage: {record.stage_name}).",
+            entity_type=entity_type,
+            entity_id=entity_id,
+            instance_id=instance_id,
+        )
 
     async def _build_snapshot(self, entity_type: str, entity: Any) -> dict[str, Any]:
         base = {
@@ -249,19 +295,18 @@ class ApprovalEngineService:
         )
         self.db.add(snapshot)
 
+        first_active_record: Optional[ApprovalRecord] = None
         for stage in stages:
             is_first = stage.stage_order == stages[0].stage_order
-            self.db.add(
-                ApprovalRecord(
-                    instance_id=instance.id,
-                    stage_order=stage.stage_order,
-                    stage_name=stage.name,
-                    assigned_approver_id=self._resolve_approver(stage, submitted_by),
-                    status=ApprovalRecordStatus.PENDING.value
-                    if is_first
-                    else ApprovalRecordStatus.SKIPPED.value,
-                )
+            record = await self._build_record_for_stage(
+                instance_id=instance.id,
+                stage=stage,
+                department_id=entity.department_id,
+                is_active_stage=is_first,
             )
+            self.db.add(record)
+            if is_first:
+                first_active_record = record
 
         entity.status = DocumentStatus.SUBMITTED.value
         entity.submitted_at = datetime.now(timezone.utc)
@@ -275,17 +320,17 @@ class ApprovalEngineService:
             details={"version": entity.version, "workflow_id": workflow.id},
         )
 
-        first_stage = stages[0]
-        approver_id = self._resolve_approver(first_stage, submitted_by)
-        await notify_user(
-            self.db,
-            user_id=approver_id,
-            title="Approval required",
-            message=f"A new {entity_type.replace('_', ' ')} requires your approval (stage: {first_stage.name}).",
-            entity_type=entity_type,
-            entity_id=entity_id,
-            instance_id=instance.id,
-        )
+        if first_active_record:
+            await self._notify_stage_assignee(
+                record=first_active_record,
+                entity_type=entity_type,
+                entity_id=entity_id,
+                instance_id=instance.id,
+                message=(
+                    f"A new {entity_type.replace('_', ' ')} requires your approval "
+                    f"(stage: {first_active_record.stage_name})."
+                ),
+            )
 
         await self.db.refresh(instance, attribute_names=["records"])
         return instance
@@ -314,10 +359,26 @@ class ApprovalEngineService:
     def _can_approve(self, user_id: str, roles: list[str], assigned_approver_id: str) -> bool:
         if user_id == assigned_approver_id:
             return True
-        if assigned_approver_id.startswith("role:"):
-            role = assigned_approver_id.removeprefix("role:")
-            return role in roles or "admin" in roles
         return "admin" in roles
+
+    async def _activate_next_stage_record(self, record: ApprovalRecord, instance: ApprovalInstance) -> None:
+        chain = parse_assignee_chain(record.assignee_chain_json)
+        if not chain:
+            return
+        now = datetime.now(timezone.utc)
+        record.current_assignee_index = 0
+        record.assigned_approver_id = chain[0]["user_id"]
+        record.current_notified_at = now
+        record.reminder_sent_at = None
+        record.escalated_at = None
+
+        await self._notify_stage_assignee(
+            record=record,
+            entity_type=instance.entity_type,
+            entity_id=instance.entity_id,
+            instance_id=instance.id,
+            message=f"Document advanced to stage '{record.stage_name}' and requires your approval.",
+        )
 
     async def process_decision(
         self,
@@ -363,24 +424,15 @@ class ApprovalEngineService:
                 next_record.status = ApprovalRecordStatus.PENDING.value
                 instance.current_stage_order = next_record.stage_order
                 entity.status = DocumentStatus.IN_REVIEW.value
-
-                await notify_user(
-                    self.db,
-                    user_id=next_record.assigned_approver_id,
-                    title="Approval required",
-                    message=f"Document advanced to stage '{next_record.stage_name}' and requires your approval.",
-                    entity_type=instance.entity_type,
-                    entity_id=instance.entity_id,
-                    instance_id=instance.id,
-                )
+                await self._activate_next_stage_record(next_record, instance)
             else:
                 instance.status = ApprovalInstanceStatus.APPROVED.value
                 instance.completed_at = now
                 entity.status = DocumentStatus.APPROVED.value
 
-                await notify_user(
+                await notify_assignee(
                     self.db,
-                    user_id=instance.submitted_by,
+                    assignee={"user_id": instance.submitted_by, "email": f"{instance.submitted_by}@dev.local"},
                     title="Document approved",
                     message=f"Your {instance.entity_type.replace('_', ' ')} has been fully approved.",
                     entity_type=instance.entity_type,
@@ -408,9 +460,9 @@ class ApprovalEngineService:
             entity.status = DocumentStatus.REJECTED.value
             entity.rejection_comment = comment
 
-            await notify_user(
+            await notify_assignee(
                 self.db,
-                user_id=instance.submitted_by,
+                assignee={"user_id": instance.submitted_by, "email": f"{instance.submitted_by}@dev.local"},
                 title="Document rejected",
                 message=f"Your submission was rejected at stage '{record.stage_name}'. "
                 f"Comment: {comment or 'No comment provided.'}",
@@ -433,8 +485,7 @@ class ApprovalEngineService:
         return instance
 
     async def get_my_pending_approvals(self, user_id: str, roles: list[str]) -> list[dict[str, Any]]:
-        role_assignments = [f"role:{r}" for r in roles]
-        assignees = [user_id] + role_assignments
+        assignees = [user_id]
         if "admin" in roles:
             assignees.append("admin")
 

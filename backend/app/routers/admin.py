@@ -5,8 +5,10 @@ from sqlalchemy.orm import selectinload
 
 from app.core.auth import CurrentUser, require_admin
 from app.core.db import get_db
-from app.models.approval import ApprovalWorkflow, ApprovalWorkflowRule, ApprovalWorkflowStage
+from app.models.approval import ApprovalRoleMember, ApprovalWorkflow, ApprovalWorkflowRule, ApprovalWorkflowStage
 from app.schemas.approval import (
+    RoleMemberCreate,
+    RoleMemberResponse,
     WorkflowCreate,
     WorkflowResponse,
     WorkflowRuleCreate,
@@ -208,3 +210,46 @@ async def deactivate_workflow(
         raise HTTPException(status_code=404, detail="Workflow not found")
     workflow.is_active = False
     return MessageResponse(message="Workflow deactivated")
+
+
+@router.get("/role-members", response_model=list[RoleMemberResponse])
+async def list_role_members(
+    role: str | None = None,
+    db: AsyncSession = Depends(get_db),
+    _: CurrentUser = Depends(require_admin),
+):
+    stmt = select(ApprovalRoleMember).order_by(
+        ApprovalRoleMember.role, ApprovalRoleMember.priority.asc(), ApprovalRoleMember.id.asc()
+    )
+    if role:
+        stmt = stmt.where(ApprovalRoleMember.role == role)
+    result = await db.execute(stmt)
+    return result.scalars().all()
+
+
+@router.post("/role-members", response_model=RoleMemberResponse, status_code=status.HTTP_201_CREATED)
+async def create_role_member(
+    data: RoleMemberCreate,
+    db: AsyncSession = Depends(get_db),
+    _: CurrentUser = Depends(require_admin),
+):
+    existing = await db.execute(
+        select(ApprovalRoleMember).where(
+            ApprovalRoleMember.role == data.role,
+            ApprovalRoleMember.user_id == data.user_id,
+        )
+    )
+    if existing.scalar_one_or_none():
+        raise HTTPException(status_code=400, detail="User already assigned to this role")
+
+    member = ApprovalRoleMember(
+        role=data.role,
+        user_id=data.user_id,
+        email=data.email,
+        priority=data.priority,
+        department_id=data.department_id,
+    )
+    db.add(member)
+    await db.flush()
+    await db.refresh(member)
+    return member

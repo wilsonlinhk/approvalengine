@@ -6,7 +6,34 @@ from decimal import Decimal
 from sqlalchemy import select
 
 from app.core.db import AsyncSessionLocal, Base, engine
-from app.models.approval import ApprovalWorkflow, ApprovalWorkflowRule, ApprovalWorkflowStage
+from app.models.approval import ApprovalRoleMember, ApprovalWorkflow, ApprovalWorkflowRule, ApprovalWorkflowStage
+
+ROLE_MEMBERS = [
+    ("manager", "manager-1", "manager-1@dev.local", 1, None),
+    ("manager", "manager-2", "manager-2@dev.local", 2, None),
+    ("finance", "finance-1", "finance-1@dev.local", 1, None),
+    ("finance", "finance-2", "finance-2@dev.local", 2, None),
+    ("procurement", "procurement-1", "procurement-1@dev.local", 1, None),
+    ("procurement", "procurement-2", "procurement-2@dev.local", 2, None),
+    ("director", "director-1", "director-1@dev.local", 1, None),
+]
+
+
+async def _seed_role_members(db) -> None:
+    existing = await db.execute(select(ApprovalRoleMember).limit(1))
+    if existing.scalar_one_or_none():
+        return
+
+    for role, user_id, email, priority, department_id in ROLE_MEMBERS:
+        db.add(
+            ApprovalRoleMember(
+                role=role,
+                user_id=user_id,
+                email=email,
+                priority=priority,
+                department_id=department_id,
+            )
+        )
 
 
 async def _seed_cost_estimate_workflows(db) -> None:
@@ -215,6 +242,7 @@ async def seed() -> None:
         await conn.run_sync(Base.metadata.create_all)
 
     async with AsyncSessionLocal() as db:
+        await _seed_role_members(db)
         await _seed_cost_estimate_workflows(db)
         await _seed_purchase_request_workflows(db)
         await db.commit()

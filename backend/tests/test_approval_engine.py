@@ -1,11 +1,14 @@
 import pytest
+from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from httpx import ASGITransport, AsyncClient
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
 from app.core.db import Base, get_db
 from app.main import app
-from app.seed import seed
+from app.models.approval import ApprovalRecord, ApprovalRoleMember, ApprovalWorkflow, ApprovalWorkflowRule, ApprovalWorkflowStage
+from app.services.role_assignee import process_assignee_escalations
 
 TEST_DB_URL = "sqlite+aiosqlite:///:memory:"
 
@@ -202,3 +205,131 @@ async def test_purchase_request_flow(pr_client: AsyncClient):
     )
     assert approve_resp.status_code == 200
     assert approve_resp.json()["status"] == "approved"
+
+
+@pytest.fixture
+async def role_client():
+    engine = create_async_engine(TEST_DB_URL, echo=False)
+    async with engine.begin() as conn:
+        await conn.run_sync(Base.metadata.create_all)
+
+    session_factory = async_sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
+
+    async def override_get_db():
+        async with session_factory() as session:
+            try:
+                yield session
+                await session.commit()
+            except Exception:
+                await session.rollback()
+                raise
+
+    app.dependency_overrides[get_db] = override_get_db
+
+    async with AsyncSession(engine) as db:
+        workflow = ApprovalWorkflow(name="Role Test", entity_type="cost_estimate", priority=1)
+        db.add(workflow)
+        await db.flush()
+        db.add(
+            ApprovalWorkflowStage(
+                workflow_id=workflow.id,
+                stage_order=1,
+                name="Manager",
+                approver_role="manager",
+                timeout_hours=1,
+            )
+        )
+        db.add(ApprovalWorkflowRule(workflow_id=workflow.id, entity_type="cost_estimate", priority=1))
+        db.add_all(
+            [
+                ApprovalRoleMember(role="manager", user_id="manager-1", email="m1@test.com", priority=1),
+                ApprovalRoleMember(role="manager", user_id="manager-2", email="m2@test.com", priority=2),
+            ]
+        )
+        await db.commit()
+
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as ac:
+        yield ac, session_factory
+
+    app.dependency_overrides.clear()
+    await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_role_assignee_first_priority_only(role_client):
+    client, _ = role_client
+    headers_init = {"Authorization": "Bearer initiator-1"}
+    headers_mgr1 = {"Authorization": "Bearer manager-1:manager"}
+    headers_mgr2 = {"Authorization": "Bearer manager-2:manager"}
+
+    create_resp = await client.post(
+        "/api/cost-estimates",
+        json={
+            "title": "Role Queue Test",
+            "department_id": "ENG",
+            "cost_type": "opex",
+            "line_items": [{"description": "Item", "quantity": "1", "unit_price": "100"}],
+        },
+        headers=headers_init,
+    )
+    estimate_id = create_resp.json()["id"]
+
+    submit_resp = await client.post(
+        f"/api/documents/cost_estimate/{estimate_id}/submit",
+        headers=headers_init,
+    )
+    instance = submit_resp.json()
+    assert instance["records"][0]["assigned_approver_id"] == "manager-1"
+
+    pending1 = await client.get("/api/my-pending-approvals", headers=headers_mgr1)
+    pending2 = await client.get("/api/my-pending-approvals", headers=headers_mgr2)
+    assert len(pending1.json()) == 1
+    assert len(pending2.json()) == 0
+
+
+@pytest.mark.asyncio
+async def test_role_assignee_escalation(role_client):
+    client, session_factory = role_client
+    headers_init = {"Authorization": "Bearer initiator-1"}
+    headers_mgr2 = {"Authorization": "Bearer manager-2:manager"}
+
+    create_resp = await client.post(
+        "/api/cost-estimates",
+        json={
+            "title": "Escalation Test",
+            "department_id": "ENG",
+            "cost_type": "opex",
+            "line_items": [{"description": "Item", "quantity": "1", "unit_price": "100"}],
+        },
+        headers=headers_init,
+    )
+    estimate_id = create_resp.json()["id"]
+    submit_resp = await client.post(
+        f"/api/documents/cost_estimate/{estimate_id}/submit",
+        headers=headers_init,
+    )
+    instance_id = submit_resp.json()["id"]
+
+    async with session_factory() as db:
+        result = await db.execute(
+            select(ApprovalRecord).where(ApprovalRecord.instance_id == instance_id)
+        )
+        record = result.scalar_one()
+        record.current_notified_at = datetime.now(timezone.utc) - timedelta(hours=2)
+        await db.commit()
+
+    async with session_factory() as db:
+        await process_assignee_escalations(db)
+        await db.commit()
+
+    async with session_factory() as db:
+        result = await db.execute(
+            select(ApprovalRecord).where(ApprovalRecord.instance_id == instance_id)
+        )
+        record = result.scalar_one()
+        assert record.assigned_approver_id == "manager-2"
+        assert record.current_assignee_index == 1
+
+    pending2 = await client.get("/api/my-pending-approvals", headers=headers_mgr2)
+    assert len(pending2.json()) == 1

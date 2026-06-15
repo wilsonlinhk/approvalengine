@@ -42,6 +42,25 @@ class ApprovalRecordStatus(str, enum.Enum):
     SKIPPED = "skipped"
 
 
+class ApprovalRoleMember(Base):
+    """Ordered users for a role; first priority is notified first, then escalated on timeout."""
+
+    __tablename__ = "approval_role_members"
+    __table_args__ = (
+        UniqueConstraint("role", "user_id", name="uq_role_member_user"),
+        Index("ix_role_members_role_priority", "role", "priority"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    role: Mapped[str] = mapped_column(String(100), nullable=False)
+    user_id: Mapped[str] = mapped_column(String(255), nullable=False)
+    email: Mapped[str] = mapped_column(String(255), nullable=False)
+    priority: Mapped[int] = mapped_column(Integer, nullable=False)
+    department_id: Mapped[Optional[str]] = mapped_column(String(100), nullable=True)
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
 class ApprovalWorkflow(Base):
     __tablename__ = "approval_workflows"
 
@@ -147,6 +166,10 @@ class ApprovalRecord(Base):
     decided_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
     reminder_sent_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
     escalated_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    assignee_chain_json: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    current_assignee_index: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    current_notified_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    stage_timeout_hours: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
     instance: Mapped["ApprovalInstance"] = relationship(back_populates="records")
